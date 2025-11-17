@@ -1,0 +1,273 @@
+//.:・°☆.。.:・°☆.。.:・°☆.。.:・°☆*:.・°☆.。.:・°☆.。.:・°☆.。.:・°☆*:.
+// Universidad del Valle de Guatemala
+// BE3029 - Electronica Digital 2
+// Maryela Morales y Nicole rodriguez
+// 11/11/2025
+// Proyecto de laboratorio 03
+// MCU: ESP32 dev kit 1.0
+//.:・°☆.。.:・°☆.。.:・°☆.。.:・°☆*:.・°☆.。.:・°☆.。.:・°☆.。.:・°☆*:.
+
+//.:・°☆.。.:・°☆.。.:・°☆.。.:・°☆*:.・°☆.。.:・°☆.。.:・°☆.。.:・°☆*:.
+//librerias
+//.:・°☆.。.:・°☆.。.:・°☆.。.:・°☆*:.・°☆.。.:・°☆.。.:・°☆.。.:・°☆*:.
+#include <Arduino.h>
+#include <Wire.h>
+#include <Adafruit_NeoPixel.h>
+
+//.:・°☆.。.:・°☆.。.:・°☆.。.:・°☆*:.・°☆.。.:・°☆.。.:・°☆.。.:・°☆*:.
+//definición de pines
+//.:・°☆.。.:・°☆.。.:・°☆.。.:・°☆*:.・°☆.。.:・°☆.。.:・°☆.。.:・°☆*:.
+// Pines I2C
+#define I2C_SDA 21
+#define I2C_SCL 22
+
+// Pines UART (ESP32 → STM32)
+#define UART_TX 17
+#define UART_RX 16
+#define UART_BAUDRATE 115200
+
+// Pin NeoPixel
+#define NEOPIXEL_PIN 5
+#define NUM_PIXELS 1
+
+// Dirección I2C del sensor LM75
+#define LM75_ADDRESS 0x48
+
+// Tiempos de espera (milisegundos)
+#define SENSOR_READ_INTERVAL 500     // Leer sensor cada 500ms
+#define NEOPIXEL_BLINK_INTERVAL 200  // Parpadeo de NeoPixel
+#define UART_TIMEOUT 5000            // Timeout de UART
+
+//Definicion de colores para neopixel
+#define COLOR_READY 0x0000FF     // Azul: Sistema listo
+#define COLOR_READING 0x00FF00   // Verde: Leyendo sensor
+#define COLOR_TRANSMITTING 0xFFFF00  // Amarillo: Transmitiendo
+#define COLOR_ERROR 0xFF0000     // Rojo: Error
+#define COLOR_OFF 0x000000       // Apagado
+
+//.:・°☆.。.:・°☆.。.:・°☆.。.:・°☆*:.・°☆.。.:・°☆.。.:・°☆.。.:・°☆*:.
+//variables globales
+//.:・°☆.。.:・°☆.。.:・°☆.。.:・°☆*:.・°☆.。.:・°☆.。.:・°☆.。.:・°☆*:.
+// Objeto NeoPixel
+Adafruit_NeoPixel pixels(NUM_PIXELS, NEOPIXEL_PIN, NEO_GRB + NEO_KHZ800);
+
+// Variables de estado
+float lastTemperature = 0.0;
+bool sensorAvailable = false;
+uint32_t lastReadTime = 0;
+uint32_t lastBlinkTime = 0;
+volatile char uartCommand = 0;
+volatile bool commandReceived = false;
+
+//.:・°☆.。.:・°☆.。.:・°☆.。.:・°☆*:.・°☆.。.:・°☆.。.:・°☆.。.:・°☆*:.
+//Prototipos de funciones
+//.:・°☆.。.:・°☆.。.:・°☆.。.:・°☆*:.・°☆.。.:・°☆.。.:・°☆.。.:・°☆*:.
+//Comunicacion I2C -> leer temperatura 
+void inicializar_I2C();
+bool verificar_sensor_LM75();
+float leer_temperatura_LM75();
+
+//Funciones de neopixel
+void inicializar_neopixel();
+void setear_neopixel_color(uint32_t color);
+void parpadear_neopixel(uint32_t color, int repeticiones);
+
+//UART
+void inicializar_uart();
+void verificar_comando_uart();
+void enviar_temperatura_uart();
+void enviar_respuesta_uart(const char* mensaje);
+
+//.:・°☆.。.:・°☆.。.:・°☆.。.:・°☆*:.・°☆.。.:・°☆.。.:・°☆.。.:・°☆*:.
+//definición de funciones
+//.:・°☆.。.:・°☆.。.:・°☆.。.:・°☆*:.・°☆.。.:・°☆.。.:・°☆.。.:・°☆*:.
+
+void inicializar_I2C() {
+    Wire.begin(I2C_SDA, I2C_SCL);
+    Wire.setClock(100000);  // Velocidad estándar I2C: 100kHz
+    Serial.println("[I2C] Inicialización completada - SDA:21, SCL:22");
+}
+
+bool verificar_sensor_LM75() {
+    Wire.beginTransmission(LM75_ADDRESS);
+    int error = Wire.endTransmission();
+    return (error == 0);
+}
+
+float leer_temperatura_LM75() {
+    setear_neopixel_color(COLOR_READING);
+    
+    Wire.beginTransmission(LM75_ADDRESS);
+    Wire.write(0x00);  // Leer registro de temperatura
+    Wire.endTransmission();
+    
+    // Solicitar 2 bytes al sensor
+    Wire.requestFrom(LM75_ADDRESS, 2);
+    
+    if (Wire.available() >= 2) {
+        uint8_t temp_msb = Wire.read();
+        uint8_t temp_lsb = Wire.read();
+        
+        // Extraer temperatura: parte entera + parte decimal
+        float temperatura = temp_msb + ((temp_lsb >> 4) * 0.0625);
+        
+        Serial.print("Temperatura leída: ");
+        Serial.print(temperatura);
+        Serial.println(" °C");
+        
+        setear_neopixel_color(COLOR_READY);
+        return temperatura;
+    } else {
+        Serial.println("[ERROR] No se recibieron datos del sensor");
+        setear_neopixel_color(COLOR_ERROR);
+        return -999.0;  // Valor de error
+    }
+}
+
+//.:・°☆.。.:・°☆.。.:・°☆.。.:・°☆*:.・°☆.。.:・°☆.。.:・°☆.。.:・°☆*:.
+// Funciones del Neopixel
+//.:・°☆.。.:・°☆.。.:・°☆.。.:・°☆*:.・°☆.。.:・°☆.。.:・°☆.。.:・°☆*:.
+
+void inicializar_neopixel() {
+    pixels.begin();
+    pixels.show();
+    setear_neopixel_color(COLOR_READY);
+    Serial.println("[NeoPixel] Inicialización completada - GPIO 5");
+}
+
+void setear_neopixel_color(uint32_t color) {
+    pixels.setPixelColor(0, color);
+    pixels.show();
+}
+
+void parpadear_neopixel(uint32_t color, int repeticiones) {
+    for (int i = 0; i < repeticiones; i++) {
+        setear_neopixel_color(color);
+        delay(100);
+        setear_neopixel_color(COLOR_OFF);
+        delay(100);
+    }
+    setear_neopixel_color(COLOR_READY);
+}
+
+//.:・°☆.。.:・°☆.。.:・°☆.。.:・°☆*:.・°☆.。.:・°☆.。.:・°☆.。.:・°☆*:.
+// Funcion para UART
+//.:・°☆.。.:・°☆.。.:・°☆.。.:・°☆*:.・°☆.。.:・°☆.。.:・°☆.。.:・°☆*:.
+
+void inicializar_uart() {
+    // Serial 0: Debug (USB)
+    Serial.begin(UART_BAUDRATE);
+    
+    // Serial 1: Comunicación con STM32
+    Serial1.begin(UART_BAUDRATE, SERIAL_8N1, UART_RX, UART_TX);
+    
+    Serial.println("[UART] Inicialización completada");
+    Serial.println("[UART 1] STM32 (GPIO16-RX, GPIO17-TX) - 115200 baud");
+}
+
+void verificar_comando_uart() {
+    if (Serial1.available() > 0) {
+        char comando = Serial1.read();
+        commandReceived = true;
+        uartCommand = comando;
+        
+        Serial.print("[UART RX] Comando recibido: ");
+        Serial.println(comando);
+        
+        if (comando == 'R') {
+            // Solicitud de temperatura
+            enviar_temperatura_uart();
+        } 
+        else {
+            Serial.println("[UART] Comando no reconocido");
+            enviar_respuesta_uart("ERROR: Comando no válido");
+        }
+    }
+}
+
+void enviar_temperatura_uart() {
+    setear_neopixel_color(COLOR_TRANSMITTING);
+    delay(50);  // Pequeño delay para cambio visual
+    
+    char buffer[32];
+    sprintf(buffer, "Temp: %.1f C\r\n", lastTemperature);
+    
+    Serial1.print(buffer);  // Enviar al STM32
+    
+    Serial.print("[UART TX] Enviando temperatura: ");
+    Serial.println(buffer);
+    
+    delay(50);
+    setear_neopixel_color(COLOR_READY);
+}
+
+void enviar_respuesta_uart(const char* mensaje) {
+    Serial1.print(mensaje);
+    Serial1.print("\r\n");
+    Serial.print("[UART TX] ");
+    Serial.println(mensaje);
+}
+
+
+//.:・°☆.。.:・°☆.。.:・°☆.。.:・°☆*:.・°☆.。.:・°☆.。.:・°☆.。.:・°☆*:.
+//setup
+//.:・°☆.。.:・°☆.。.:・°☆.。.:・°☆*:.・°☆.。.:・°☆.。.:・°☆.。.:・°☆*:.
+void setup() {
+    // Inicializar comunicaciones
+    Serial.begin(UART_BAUDRATE);
+    delay(1000);  // Esperar estabilización
+    
+    // Inicializar periféricos
+    inicializar_neopixel();
+    delay(100);
+    inicializar_I2C();
+    delay(100);
+    inicializar_uart();
+    delay(100);
+    
+    // Verificar disponibilidad del sensor
+    if (verificar_sensor_LM75()) {
+        sensorAvailable = true;
+        Serial.println("[Sensor] LM75 detectado correctamente");
+        parpadear_neopixel(COLOR_READY, 2);
+    } else {
+        sensorAvailable = false;
+        Serial.println("[ERROR] Sensor LM75 no encontrado");
+        setear_neopixel_color(COLOR_ERROR);
+    }
+    
+    Serial.println("\n[Sistema] Inicialización completada - Sistema listo\n");
+}
+
+//.:・°☆.。.:・°☆.。.:・°☆.。.:・°☆*:.・°☆.。.:・°☆.。.:・°☆.。.:・°☆*:.
+//loop
+//.:・°☆.。.:・°☆.。.:・°☆.。.:・°☆*:.・°☆.。.:・°☆.。.:・°☆.。.:・°☆*:.
+void loop() {
+    // Verificar lee el sensor
+    if (millis() - lastReadTime >= SENSOR_READ_INTERVAL) {
+        if (sensorAvailable) {
+            lastTemperature = leer_temperatura_LM75();
+            
+            // Verificar si la lectura fue exitosa
+            if (lastTemperature < -100) {
+                sensorAvailable = false;
+                setear_neopixel_color(COLOR_ERROR);
+                Serial.println("[ERROR] Fallo en lectura de sensor");
+            }
+        }
+        lastReadTime = millis();
+    }
+    
+    // Verificar comandos del STM32
+    verificar_comando_uart();
+    
+    // Mantener el color azul por defecto si no hay actividad
+    if (!commandReceived && millis() - lastBlinkTime > 2000) {
+        if (sensorAvailable) {
+            setear_neopixel_color(COLOR_READY);
+        }
+        lastBlinkTime = millis();
+    }
+    
+    delay(10);  // Pequeño delay para evitar sobrecargar el CPU
+}
